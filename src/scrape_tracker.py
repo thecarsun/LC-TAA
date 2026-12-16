@@ -1,251 +1,297 @@
-
-# v8.1 scraper
-# 2026-10-28
-# Reliability update: Playwright navigation and page cleanup, retry logic for page load, progress saving for executive actions.
-
+# LC-TAA v8.4 - structured JSON ingestion migration (2026-12-15)
 from __future__ import annotations
 
+import argparse
 import csv
 import json
+import os
+import re
+import shutil
+import tempfile
 import time
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime
+from html import unescape
 from pathlib import Path
-from typing import Dict, List
+from urllib.request import Request, urlopen
+from urllib.parse import urlsplit, parse_qs
 
-from playwright.sync_api import sync_playwright
-
-URL = "https://www.justsecurity.org/107087/tracker-litigation-legal-challenges-trump-administration/"
-
+URL = "https://www.justsecurity.org/wp-content/uploads/js-tracker/index.json"
+BASE = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = BASE / "data" / "processed"
 CASES_CSV_COLS = [
-    "case_name",
-    "case_url",
-    "filings",
-    "filed_date",
-    "state_ags",
-    "case_status",
-    "issue_area",
-    "executive_action",
-    "last_case_update",
+    "case_name", "case_url", "filings", "filed_date", "state_ags",
+    "case_status", "issue_area", "executive_action", "last_case_update",
 ]
+FILES = ("cases.csv", "filters.json", "last_run.txt")
+TOPIC_ALIASES = {
+    "Governance and Defunding Global Media and Global Internet Freedom (Executive Order 14217 - Commencing the Reduction of the Federal Bureaucracy) (Executive Order 14238 - Continuing the Reduction of…":
+        "Governance and Defunding Global Media and Global Internet Freedom (Executive Order 14217 - Commencing the Reduction of the Federal Bureaucracy) (Executive Order 14238 - Continuing the Reduction of the Federal Bureaucracy) (Executive Order 14290 - Ending Taxpayer Subsidization of Biased Media)",
+    "Habeas Corpus and Removal of Protestors (Protecting the United States from Foreign Terrorists and Other National Security and Public Safety Threats Executive Order 14161) (Additional Measures to…":
+        "Habeas Corpus and Removal of Protestors (Protecting the United States from Foreign Terrorists and Other National Security and Public Safety Threats Executive Order 14161) (Additional Measures to Combat Anti-Semitism (Executive Order 14188))",
+    "Unleashing American Energy (Executive Order No. 14154); Ending Radical and Wasteful Government DEI Programs and Preferencing (Executive Order 14151); Implementing the President’s “Department of…":
+        "Unleashing American Energy (Executive Order No. 14154); Ending Radical and Wasteful Government DEI Programs and Preferencing (Executive Order 14151); Implementing the President’s “Department of Government Efficiency” Cost Efficiency Initiative (Executive Order 14222)",
+}
+# Insertion order defines canonical ordering for equivalent combinations.
+STATE_AG_LABELS = {
+    "State A.G. Plaintiffs": "State A.G. Plaintiffs",
+    "State Amicus Brief for Plaintiffs": "Plaintiff-side\u00a0State\u00a0Amicus",
+    "State Amicus Brief for Defendants": "Defendant-side\u00a0State\u00a0Amicus",
+    "State-Intervenor Plaintiff": "State-intervenor-Plaintiff",
+    "State-Intervenor Defendant": "State-intervenor-Defendant",
+}
 
-ISSUE_OPTIONS = [
-    "Civil Liberties and Rights",
-    "Diversity, Equity, Inclusion, and Accessibility",
-    "Environment",
-    "Federalism",
-    "Government Grants, Loans, and Assistance",
-    "Immigration and Citizenship",
-    "International Institutions",
-    "Miscellaneous",
-    "Removal of Information from Government Websites",
-    "Structure of Government/Personnel",
-    "Trade Law",
-    "Transparency",
-]
+
+def fetch_source():
+    for attempt in range(1, 4):
+        try:
+            request = Request(URL, headers={"User-Agent": "LC-TAA/8.4", "Accept": "application/json"})
+            with urlopen(request, timeout=60) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"HTTP {response.status}")
+                return json.load(response)
+        except Exception as exc:
+            print(f"Fetch attempt {attempt}/3 failed: {exc}", flush=True)
+            if attempt == 3:
+                raise
+            time.sleep(3 * attempt)
 
 
-def load_page(browser):
-    """
-    LC-TAA v8.1: Improved Playwright navigation reliability. 
+def require_text(record, key, *, optional=False):
+    value = record[key]
+    if not isinstance(value, str) or (not optional and not value.strip()):
+        raise ValueError(f"Invalid text field: {key}")
+    return value.strip()
 
-    - Wait for DOM content instead of network idle.
-    - Verify the litigation table is present.
-    - Retry failed navigation up to three times,
-    - Close browser pages when all retires fail. 
-    """
-    page = browser.new_page()
 
+def require_list(record, key):
+    value = record[key]
+    if not isinstance(value, list):
+        raise ValueError(f"Expected list: {key}")
+    return value
+
+
+def iso_date(value):
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError(f"Not an ISO calendar date: {value!r}")
+    return value
+
+
+def validate_source(data):
+    if not isinstance(data, dict):
+        raise ValueError("Source root is not an object")
+    cases = require_list(data, "cases")
+    total = data["totals"]["total"]
+    if type(total) is not int or total <= 0 or len(cases) != total:
+        raise ValueError(f"Source count mismatch: received {len(cases)}, expected {total}")
+    ids = [c["id"] for c in cases]
+    if any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != total:
+        raise ValueError("Invalid or duplicate source case IDs")
+    return cases
+
+
+def clean_case_url(value):
+    """Canonicalize recognized CourtListener docket URLs, not arbitrary links."""
+    original = value.strip()
+    if not original:
+        return ""
+    candidate = unescape(original)
     try:
-        for attempt in range(1,4):
-            try:
-                page.goto(
-                    URL, 
-                    timeout=60000, 
-                    wait_until="domcontentloaded"
-                )
-                page.wait_for_selector(
-                    "#tablepress-42 tbody tr", 
-                    timeout=30000,
-                )
-                
-                page.wait_for_timeout(2000)
-                return page
-            
-            except Exception as e:
-                print(f"  Retry {attempt}/3: {e}", flush=True)
-
-                if attempt < 3:
-                    time.sleep(3)
-        raise RuntimeError(
-            "Failed to load page after 3 attempts."
-        )
-    except Exception:
-        page.close()
-        raise
-
-def get_exec_action_options(browser) -> List[str]:
-    page = load_page(browser)
-    options = page.evaluate("""
-        () => Array.from(document.querySelector('select.widget-6').options)
-                   .map(o => o.value)
-                   .filter(v => v !== '')
-    """)
-    page.close()
-    return options
+        parts = urlsplit(candidate)
+        if (parts.scheme in ("http", "https") and
+                parts.netloc.lower() in ("google.com", "www.google.com") and
+                parts.path == "/url"):
+            destinations = parse_qs(parts.query).get("q", [])
+            if len(destinations) != 1:
+                return original
+            parts = urlsplit(destinations[0])
+        if (parts.scheme not in ("http", "https") or
+                parts.netloc.lower() not in ("courtlistener.com", "www.courtlistener.com")):
+            return original
+        # Match only docket paths. The migrated source sometimes appends
+        # HTML-encoded Google tracking parameters after the trailing slash.
+        match = re.fullmatch(r"/docket/(\d+)(?:/([a-zA-Z0-9_-]+))?/?(?:&.*)?", parts.path)
+        if not match:
+            return original
+        docket_id, slug = match.groups()
+        return f"https://www.courtlistener.com/docket/{docket_id}/" + (f"{slug}/" if slug else "")
+    except ValueError:
+        return original
 
 
-def scrape_by_filter(browser, select_class: str, value: str) -> Dict[str, str]:
-    """Scrape case_name -> value mapping for a given filter."""
-    page = load_page(browser)
-    try:
-        page.select_option(f"select.{select_class}", value=value)
-        page.wait_for_timeout(3000)
-        rows = page.query_selector_all("#tablepress-42 tbody tr:has(td)")
-        result = {}
-        for row in rows:
-            tds = row.query_selector_all("td")
-            if len(tds) < 6:
-                continue
-            result[tds[0].inner_text().strip()] = value
-        return result
-    except Exception as e:
-        print(f"  Error scraping '{value}': {e}")
-        return {}
-    finally:
-        page.close()
-
-
-def scrape_issue_map(browser) -> Dict[str, str]:
-    """Returns case_name -> issue_area for all 653 cases."""
-    issue_map = {}
-    for i, issue in enumerate(ISSUE_OPTIONS):
-        print(f"[{i+1}/{len(ISSUE_OPTIONS)}] Issue: {issue[:60]}")
-        result = scrape_by_filter(browser, "widget-5", issue)
-        print(f"  -> {len(result)} rows")
-        issue_map.update(result)
-    return issue_map
-
-
-def scrape_exec_map(browser) -> Dict[str, str]:
-    """Returns case_name -> executive_action for all cases."""
-    exec_options = get_exec_action_options(browser)
-    print(f"Found {len(exec_options)} executive actions")
-
-    exec_map = {}
-    for i, ea in enumerate(exec_options):
-        print(f"[{i+1}/{len(exec_options)}] Exec: {ea[:60]}")
-        result = scrape_by_filter(browser, "widget-6", ea)
-        print(f"  -> {len(result)} rows")
-        exec_map.update(result)
-
-        # Save progress after each option
-        with open("exec_map_progress.json", "w", encoding="utf-8") as f:
-            json.dump(exec_map, f, ensure_ascii=False, indent=2)
-
-    return exec_map
-
-
-def scrape_all_cases(browser, issue_map: Dict[str, str]) -> List[Dict[str, str]]:
-    """Scrape full row data using unfiltered table, tag with issue_map."""
-    page = load_page(browser)
-    try:
-        rows = page.query_selector_all("#tablepress-42 tbody tr:has(td)")
-        print(f"Total unfiltered rows: {len(rows)}")
-        cases = []
-        for row in rows:
-            tds = row.query_selector_all("td")
-            if len(tds) < 6:
-                continue
-            name = tds[0].inner_text().strip()
-            link = tds[0].evaluate("""
-                 el => {
-                const a = el.querySelector('a');
-                return a ? a.href : '';
-                 }
-              """)
-            cases.append({
-                "case_name":        name,
-                "case_url":         link,
-                "filings":          tds[1].inner_text().strip(),
-                "filed_date":       tds[2].inner_text().strip(),
-                "state_ags":        tds[3].inner_text().strip() or "",
-                "case_status":      tds[4].inner_text().strip(),
-                "last_case_update": tds[5].inner_text().strip(),
-                "issue_area":       issue_map.get(name, ""),
-                "executive_action": "", 
-            })
-        return cases
-    finally:
-        page.close()
-
-
-def write_cases_csv(cases: List[Dict], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=CASES_CSV_COLS)
-        w.writeheader()
-        w.writerows(cases)
-
-
-def write_filters_json(cases: List[Dict], path: Path) -> None:
-    filters = {
-        "State AGs":        sorted({c["state_ags"] for c in cases if c["state_ags"]}),
-        "Case Status":      sorted({c["case_status"] for c in cases if c["case_status"]}),
-        "Issue":            sorted({c["issue_area"] for c in cases if c["issue_area"]}),
-        "Executive Action": sorted({c["executive_action"] for c in cases if c["executive_action"]}),
+def transform_case(case):
+    name = require_text(case, "name")
+    court = require_text(case, "court", optional=True)
+    dockets = require_list(case, "dockets")
+    for docket in dockets:
+        for key in ("number", "url", "role"):
+            require_text(docket, key, optional=True)
+    primary = [d for d in dockets if d["role"] == "primary"]
+    # Keep primary docket identity; fall back only if no primary is marked.
+    chosen = (primary or dockets)[:1]
+    docket = chosen[0] if chosen else {}
+    display_name = name + (f" ({court})" if court else "")
+    if docket.get("number"):
+        display_name += "\n\n" + docket["number"].strip()
+    filings = []
+    for filing in require_list(case, "filings"):
+        filings.append(require_text(filing, "label"))
+        filed = require_text(filing, "date", optional=True)
+        if filed:
+            filings.append(iso_date(filed))
+    ag = require_list(case, "state_ag")
+    unknown = set(ag) - STATE_AG_LABELS.keys()
+    if unknown:
+        raise ValueError(f"Unknown State AG classifications: {unknown}")
+    topic = require_text(case, "topic")
+    if topic.endswith(("…", "...")) and topic not in TOPIC_ALIASES:
+        print(f"WARNING: unmapped truncated topic: {topic}")
+    return {
+        "case_name": display_name,
+        "case_url": clean_case_url(docket.get("url", "")),
+        "filings": "\n\n".join(filings),
+        "filed_date": iso_date(require_text(case, "filed")),
+        "state_ags": ", ".join(label for key, label in STATE_AG_LABELS.items() if key in ag),
+        "case_status": require_text(case, "status"),
+        "issue_area": require_text(case, "issue"),
+        "executive_action": TOPIC_ALIASES.get(topic, topic),
+        "last_case_update": iso_date(require_text(case, "last")),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(filters, f, ensure_ascii=False, indent=2)
+
+
+def read_baseline(path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != CASES_CSV_COLS:
+            raise ValueError(f"Unexpected baseline schema: {path}")
+        return list(reader)
+
+
+def normalized_url(value):
+    cleaned = clean_case_url(value)
+    # CourtListener docket IDs are the identity, even if the slug changes.
+    match = re.fullmatch(r"https://www\.courtlistener\.com/docket/(\d+)/(?:[a-zA-Z0-9_-]+/)?", cleaned)
+    return f"courtlistener:docket:{match.group(1)}" if match else cleaned.rstrip("/")
+
+
+def regression_report(old, source, rows):
+    if not old:
+        return
+    # Match on any source docket URL, only when it identifies one record.
+    by_url = {}
+    for raw, row in zip(source, rows):
+        for url in {normalized_url(d["url"]) for d in raw["dockets"] if d["url"]}:
+            by_url.setdefault(url, []).append(row)
+    old_counts = Counter(normalized_url(r["case_url"]) for r in old)
+    changes = Counter()
+    matched = 0
+    unmatched = []
+    # If different old URLs resolve to one new record, do not count either
+    # as a confirmed match. Keep the ambiguity visible for manual review.
+    target_counts = Counter(
+        id(by_url[key][0]) for prev in old
+        if (key := normalized_url(prev["case_url"]))
+        and old_counts[key] == 1 and len(by_url.get(key, [])) == 1
+    )
+    topic_changes = []
+    ag_changes = []
+    for prev in old:
+        url = normalized_url(prev["case_url"])
+        candidates = by_url.get(url, [])
+        if (not url or old_counts[url] != 1 or len(candidates) != 1
+                or target_counts[id(candidates[0])] != 1):
+            unmatched.append(" ".join(prev["case_name"].split()))
+            continue
+        matched += 1
+        current = candidates[0]
+        for col in CASES_CSV_COLS:
+            if prev[col] != current[col]:
+                changes[col] += 1
+        if prev["executive_action"] != current["executive_action"]:
+            topic_changes.append((prev["case_name"], prev["executive_action"], current["executive_action"]))
+        def ag_set(text):
+            return {" ".join(v.split()) for v in text.split(",") if v.strip()}
+        if ag_set(prev["state_ags"]) != ag_set(current["state_ags"]):
+            ag_changes.append((prev["case_name"], prev["state_ags"], current["state_ags"]))
+    print(f"Baseline comparison: {len(old)} old / {len(rows)} new; matched={matched}; unmatched={len(unmatched)}")
+    print("Changed fields (matched records):", dict(changes))
+    print(f"State AG substantive changes (ignoring order/whitespace): {len(ag_changes)}")
+    for name in unmatched:
+        print("  Unmatched:", name)
+    for name, before, after in topic_changes:
+        print(f"  Topic change: {name!r}: {before!r} -> {after!r}")
+    for name, before, after in ag_changes[:10]:
+        print(f"  State AG change: {name!r}: {before!r} -> {after!r}")
+
+
+def write_outputs(rows, output):
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".lctaa-", dir=output) as temp:
+        stage = Path(temp)
+        with (stage / "cases.csv").open("w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fieldnames=CASES_CSV_COLS)
+            writer.writeheader()
+            writer.writerows(rows)
+        filters = {
+            label: sorted({r[key] for r in rows if r[key]})
+            for label, key in (("State AGs", "state_ags"), ("Case Status", "case_status"),
+                               ("Issue", "issue_area"), ("Executive Action", "executive_action"))
+        }
+        (stage / "filters.json").write_text(json.dumps(filters, ensure_ascii=False, indent=2), encoding="utf-8")
+        (stage / "last_run.txt").write_text(datetime.now().strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        if read_baseline(stage / "cases.csv") != rows:
+            raise RuntimeError("CSV round-trip validation failed")
+        if json.loads((stage / "filters.json").read_text(encoding="utf-8")) != filters:
+            raise RuntimeError("Filter round-trip validation failed")
+        # Stage all files, back up existing files, replace timestamp last.
+        # Individual replaces are atomic; the group is not a crash-proof transaction.
+        backups = stage / "backup"
+        backups.mkdir()
+        for name in FILES:
+            if (output / name).exists():
+                shutil.copy2(output / name, backups / name)
+        replaced = []
+        try:
+            for name in FILES:
+                os.replace(stage / name, output / name)
+                replaced.append(name)
+        except Exception:
+            for name in reversed(replaced):
+                if (backups / name).exists():
+                    shutil.copy2(backups / name, output / name)
+                else:
+                    (output / name).unlink(missing_ok=True)
+            raise
 
 
 def main():
-    base = Path(__file__).parent.parent
-    cases_path = base / "data" / "processed" / "cases.csv"
-    filters_path = base / "data" / "processed" / "filters.json"
+    parser = argparse.ArgumentParser(description="LC-TAA v8.4 JSON ingestion")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--baseline", type=Path, help="Existing cases.csv for regression checks")
+    parser.add_argument("--allow-count-decrease", action="store_true", help="Allow a reviewed source count decrease")
+    args = parser.parse_args()
+    baseline = args.baseline or (args.output_dir / "cases.csv")
+    old = read_baseline(baseline) if baseline.exists() or args.baseline else []
+    data = fetch_source()
+    source = validate_source(data)
+    if len(source) < len(old) and not args.allow_count_decrease:
+        raise RuntimeError(f"Source count decreased from {len(old)} to {len(source)}; review before publishing")
+    print(f"Source version: {data.get('version')}; updated: {data.get('updated_at')}")
+    rows = []
+    for case in source:
+        try:
+            rows.append(transform_case(case))
+        except Exception as exc:
+            raise ValueError(f"Case ID {case['id']}: {exc}") from exc
+    print(f"Validated cases: {len(rows)}; unique IDs: {len(source)}")
+    for col in CASES_CSV_COLS:
+        print(f"  {col}: {sum(bool(r[col]) for r in rows)}/{len(rows)} populated")
+    print("Issue areas:", len({r['issue_area'] for r in rows}))
+    print("Executive action classifications:", len({r['executive_action'] for r in rows}))
+    regression_report(old, source, rows)
+    write_outputs(rows, args.output_dir)
+    print(f"SUCCESS: wrote {len(rows)} cases to {args.output_dir}")
 
-    # TEMP DEBUG
-    print(f"base: {base}")
-    print(f"cases_path: {cases_path}")
-    print(f"cases_path exists: {cases_path.exists()}")
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-
-        print("=== Step 1: Scraping issue areas ===")
-        issue_map = scrape_issue_map(browser)
-        print(f"Issue map: {len(issue_map)} cases\n")
-
-        print("=== Step 2: Scraping executive actions ===")
-        exec_map = scrape_exec_map(browser)
-        print(f"Exec map: {len(exec_map)} cases\n")
-
-        print("=== Step 3: Scraping full case data ===")
-        cases = scrape_all_cases(browser, issue_map)
-
-        browser.close()
-
-    # Merge executive_action into cases
-    for case in cases:
-        case["executive_action"] = exec_map.get(case["case_name"], "")
-
-    print(f"Total cases: {len(cases)}")
-
-    write_cases_csv(cases, cases_path)
-    print(f"Wrote {cases_path}")
-
-    write_filters_json(cases, filters_path)
-    print(f"Wrote {filters_path}")
-
-     # Clean up temp file
-    Path("exec_map_progress.json").unlink(missing_ok=True)
-
-    # Write last run timestamp
-    last_run_path = base / "data" / "processed" / "last_run.txt"
-    with open(last_run_path, "w") as f:   
-        f.write(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-
-    print("Done.")
 
 if __name__ == "__main__":
     main()

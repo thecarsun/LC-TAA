@@ -1,145 +1,211 @@
-# Schema Documentation (v8)
+# Schema Documentation (v8.4)
 
-## data/processed/cases.csv
+**Last Updated:** December 16, 2026
 
-Primary output file. One row per legal case tracked by JustSecurity.org.
-Encoding: UTF-8 with BOM (`utf-8-sig`)
+## Purpose
 
-| Column | Type | Source | Description |
-|---|---|---|---|
-| `case_name` | string | Scraped | Full case name including court and docket number e.g. `National Association of the Deaf v. Trump (D.D.C.) 1:25-cv-01683` |
-| `case_url` | string | Scraped | URL to the case on CourtListener or other court docket system |
-| `filings` | string | Scraped | List of filings e.g. `Complaint`, `Amended Complaint` |
-| `filed_date` | string (YYYY-MM-DD) | Scraped | Date the case was originally filed |
-| `state_ags` | string | Scraped | Whether the case involves State A.G. plaintiffs. Value: `State A.G. Plaintiffs` or empty |
-| `case_status` | string | Scraped | Current status of the case. See status values below |
-| `issue_area` | string | Scraped via filter | Top-level issue category. Scraped by selecting each Issue filter dropdown option |
-| `executive_action` | string | Scraped via filter | Specific executive action being challenged. Scraped by selecting each Executive Action filter dropdown option |
-| `last_case_update` | string (YYYY-MM-DD) | Scraped | Date of the most recent update to the case |
+LC-TAA transforms publicly accessible litigation tracker data from Just Security into a canonical dataset for visualization and analysis through Streamlit.
 
----
-
-## Case Status Values
-
-| Status | Meaning |
-|---|---|
-| `Government Action Blocked` | Court permanently blocked the action |
-| `Government Action Temporarily Blocked` | TRO or preliminary injunction in place |
-| `Government Action Blocked Pending Appeal` | Block maintained while appeal is heard |
-| `Case Closed in Favor of Plaintiff` | Case resolved, plaintiff won |
-| `Government Action Temporarily Blocked in Part; Temporary Block Denied in Part` | Mixed ruling |
-| `Temporary Block of Government Action Denied` | Court declined to block the action |
-| `Government Action Not Blocked Pending Appeal` | Action allowed to proceed during appeal |
-| `Case Closed/Dismissed in Favor of Government` | Case resolved, government won |
-| `Awaiting Court Ruling` | Case pending, no ruling yet |
-| `Case Closed` | Case closed without clear win/loss |
-
----
-
-## data/processed/filters.json
-
-Lookup file containing all valid filter option values. Used to populate sidebar dropdowns in `app.py`.
-
-```json
-{
-  "State AGs": ["State A.G. Plaintiffs"],
-  "Case Status": ["Awaiting Court Ruling", "Case Closed", ...],
-  "Issue": ["Civil Liberties and Rights", "Environment", ...],
-  "Executive Action": ["Alien Enemies Act Removals", "Ban on DEIA Initiatives", ...]
-}
-```
-
----
-
-## Scraping Notes
-
-- `issue_area` and `executive_action` are **not columns in the source table** — they are filter dropdown values on the JustSecurity page
-- Each filter value is selected one at a time via Playwright, and the resulting visible rows are tagged with that value
-- Total: 12 issue area loops + 121 executive action loops + 1 final full scrape
-- Each case maps to exactly **one** issue area and **one** executive action (confirmed: 653 unique cases, 653 unique mappings)
-- `case_url` is extracted from the `<a href>` tag inside the case name cell
-
----
+As of v8.4, data is collected through structured JSON ingestion rather than browser based HTML web scraping.
 
 ## Source
 
-Data sourced from:
-**JustSecurity.org Litigation Tracker**
-https://www.justsecurity.org/107087/tracker-litigation-legal-challenges-trump-administration/
+**[Just Security Litigation Tracker](https://www.justsecurity.org/107087/tracker-litigation-legal-challenges-trump-administration/)**
 
-**PURPOSE**
-Converts the data from the [Just Security.Org](https://www.justsecurity.org/107087/tracker-litigation-legal-challenges-trump-administration/)
-tracker data into a canconical schema for analysis and into [Streamlit.io](https://streamlit.io/)
+**[Structured JSON Endpoint](https://www.justsecurity.org/wp-content/uploads/js-tracker/index.json)**   
 
-**PRIMARY DATA ARTIFACT**
-- `data/processed/cases.csv` will be the canonical dataset consumed by the Streamlit.io dashboard.
-- All scraped fields are normalized into the schema below.
-- Derived metrics (e.g., days open) are computed in the dashboard layer and are not stored as canonical fields.
+The JSON endpoint is publicly accessible but is not a guaranteed public API.
 
-## Table: `cases` (One row per case)
+---
 
-### Required Fields
+## Primary Data Artifact
 
-| Field | Type | Example | Description |
-|------|------|---------|-------------|
-| case_name | string | `State of X v. DHS` | Human-readable case title |
-| court | string | `N.D. California` | Court where the case is filed / heard |
-| filed_date | date (YYYY-MM-DD) | `2025-01-22` | Case filed date |
-| current_status | string | `Open` | Current case status as shown in tracker |
-| issue_area | string (CSV list) | `Immigration, Federal Funding` | Issue category/categories (comma-separated if multiple) |
-| executive_action | string (CSV list) | `Executive Order 14123` | Executive action(s) associated with the case (comma-separated if multiple) |
-| state_ags | string (CSV list) | `CA, NY, MA` | State Attorney General(s) involved (comma-separated if multiple) |
-| case_url | string (URL) | `https://www.justsecurity.org/...` | Canonical URL for the case entry (or anchor/deeplink if available) |
-| source | string | `Just Security` | Data source attribution (constant) |
-| scraped_at | datetime (UTC ISO 8601) | `2026-02-10T23:15:00Z` | Timestamp when the data was scraped |
+### data/processed/cases.csv
 
-### Optional Fields
-| Field | Type | Example | Description |
-|------|------|---------|-------------|
-| last_case_update_date | date (YYYY-MM-DD) | `2025-03-02` | “Last Case Update” date from tracker |
-| date_closed | date (YYYY-MM-DD) | `2025-03-02` | Closure date derived from `last_case_update_date` when status indicates closure (otherwise blank) |
+- One row per source case record.
+- Nine canonical columns.
+- Encoding: UTF-8 with BOM (`utf-8-sig`).
+- Consumed by the Streamlit dashboard.
+- Existing column names and column order are preserved for backward compatibility.
+
+| Column | Type | JSON Source | Description |
+|---|---|---|---|
+| `case_name` | string | `name`, `court`, `dockets` | Case name, court and selected docket number when available |
+| `case_url` | string (URL) | `dockets[].url` | Normalized primary docket URL, when available |
+| `filings` | string | `filings[]` | Filing labels and available filing dates |
+| `filed_date` | date (YYYY-MM-DD) | `filed` | Date the case was originally filed |
+| `state_ags` | string | `state_ag[]` | State Attorney General participation classifications |
+| `case_status` | string | `status` | Current case status as reported by the source |
+| `issue_area` | string | `issue` | Top-level issue classification |
+| `executive_action` | string | `topic` | Classification of the challenged government action |
+| `last_case_update` | date (YYYY-MM-DD) | `last` | Most recent case update date reported by the source |
 
 ---
 
 ## Field Conventions
 
-### Date formats
-- `filed_date`, `last_case_update_date`, and `date_closed` use `YYYY-MM-DD`.
-- `scraped_at` uses UTC ISO 8601 format: `YYYY-MM-DDTHH:MM:SSZ`.
+### Case Identification
 
-### Multi-value fields
-The following fields may contain multiple values and are stored as comma-separated strings:
-- `state_ags`
-- `issue_area`
-- `executive_action`
+- Source-provided case IDs are used to validate record uniqueness during ingestion.
+- Source IDs are not currently stored in the production CSV.
+- Case names and docket URLs are not assumed to be unique identifiers.
+- Distinct source records sharing the same docket URL are retained.
+- Primary dockets are prioritized. If no primary docket is designated, the first available docket record is selected.
+- Missing primary docket URLs are not replaced with appeal URLs.
+
+### URL Normalization
+
+Recognized CourtListener docket URLs are normalized by:
+
+- Removing unnecessary tracking and query parameters.
+- Resolving recognized Google redirect wrappers.
+- Correcting malformed HTML-encoded tracking suffixes.
+- Normalizing HTTP to HTTPS.
+
+Unrelated URLs are not rewritten.
+
+### Date Formats
+
+- `filed_date` and `last_case_update` use ISO calendar dates (`YYYY-MM-DD`).
+- Invalid required date values cause ingestion to fail before publication.
+
+### State Attorney General Classifications
+
+The following source values are normalized to preserve historical compatibility:
+
+| Source Value | Canonical Value |
+|---|---|
+| State A.G. Plaintiffs | State A.G. Plaintiffs |
+| State Amicus Brief for Plaintiffs | Plaintiff-side State Amicus |
+| State Amicus Brief for Defendants | Defendant-side State Amicus |
+| State-Intervenor Plaintiff | State-intervenor-Plaintiff |
+| State-Intervenor Defendant | State-intervenor-Defendant |
+
+Multiple classifications are stored as comma-separated strings in a consistent order.
+
+Historical nonbreaking spaces are preserved in the State Amicus labels.
+
+### Issue Area and Executive Action
+
+- Each source record contains one issue area and one topic classification.
+- The JSON `topic` field maps to the existing `executive_action` column.
+- Known truncated topic labels are restored through version-controlled normalization mappings.
+- The source `directives` field is not currently included in the canonical CSV.
+
+### Case Status
+
+Case status values are retained from the upstream data source.
+
+Status classifications are not independently interpreted or assigned by LC-TAA. Available status values may evolve as Just Security updates its tracker.
+
+### Missing Values
+
+Missing optional information is represented by an empty string.
+
+Historical values are not automatically carried forward when absent from the current source.
+
+---
+
+## Supporting Data Artifacts
+
+### data/processed/filters.json
+
+Lookup file containing sorted, unique, nonempty filter values generated from the canonical dataset.
+
+The existing JSON structure is preserved.
 
 Example:
-- `state_ags = "CA,NY,MA"`
+
+    {
+      "State AGs": ["State A.G. Plaintiffs"],
+      "Case Status": ["Decision Pending"],
+      "Issue": ["Civil Liberties and Rights"],
+      "Executive Action": ["Accessibility"]
+    }
+
+Actual filter values are generated dynamically from the current dataset.
+
+### data/processed/last_run.txt
+
+Records the local timestamp associated with the successful generation of the processed dataset.
+
+Format: `YYYY-MM-DD HH:MM:SS`
+
+The timestamp represents pipeline execution time, not the upstream source publication time.
 
 ---
 
-## Derivations (computed, not stored)
+## Data Integrity and Validation
 
-The dashboard computes these values dynamically:
-- `days_open`
-  - If `date_closed` exists: `date_closed - filed_date`
-  - Else: `today - filed_date`
+The v8.4 ingestion pipeline includes:
 
----
+- Source schema validation.
+- Source-reported record count validation.
+- Unique source case ID validation.
+- Required field and date validation.
+- Classification normalization.
+- CSV and JSON round-trip validation.
+- Historical regression reporting.
+- Protection against unexpected decreases in case count.
+- Staged file writes and rollback protection for ordinary file replacement failures.
 
-## Rules & Assumptions
+Failed ingestion runs return a nonzero exit code, preventing automated GitHub synchronization through update.bat.
 
-### Closure logic
-- If `current_status` indicates a case is closed/resolved/dismissed, then:
-  - `date_closed = last_case_update_date`
-- Otherwise:
-  - `date_closed` is blank
-
-### Attribution
-- `source` is always set to `Just Security`.
-- This project stores structured metadata only and does not republish source content verbatim.
+Individual file replacements are atomic, but the complete multi-file update is not a crash-proof transaction.
 
 ---
 
-## Versioning
-- This schema is v8 and may expand over time 
+## Migration Validation
+
+Validation results based on the December 15, 2026 source snapshot.
+
+**Source version:** `2374d6b4bb26`
+
+| Metric | Result |
+|---|---|
+| Historical dataset | 1,014 records |
+| Source records retrieved | 1,015 |
+| Unique source IDs | 1,015 |
+| Issue areas | 12 |
+| Executive action classifications | 163 |
+| Historical records matched | 1,007 |
+| Historical matching rate | 99.31% |
+| Unmatched historical records | 7 |
+| Executive action differences among matched records | 0 |
+| Substantive State AG differences among matched records | 0 |
+| Automated unit tests | 14/14 passed |
+| Streamlit dashboard compatibility | Passed |
+
+## Known Data Limitations
+
+- Twenty-two previously populated filing entries are absent from the new upstream JSON.
+- Three source records lack usable docket URLs.
+- Seven historical records remain unmatched due to missing docket information or ambiguous case identities.
+- Source formatting and classification labels may change over time.
+- The structured JSON endpoint remains an external implementation dependency.
+
+---
+
+## Attribution
+
+All source data is attributed to Just Security.
+
+LC-TAA transforms structured case metadata for visualization and analysis and does not make independent legal or political judgments.
+
+---
+
+## Version History
+
+### v8 — Legacy Schema
+
+- Browser-based data collection using Playwright.
+- Issue and executive action classifications extracted through repeated filter selection.
+
+### v8.4 — Structured Data Ingestion Migration
+
+- Replaced browser-based scraping with direct JSON ingestion.
+- Introduced stronger normalization and data integrity validation.
+- Preserved the existing nine-column canonical CSV schema.
+- Retained compatibility with the Streamlit v8.3 dashboard.
+
+Future schema expansions will be versioned and evaluated for downstream compatibility.

@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import time
 from collections import Counter
 from datetime import date, datetime
@@ -15,6 +14,8 @@ from html import unescape
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit, parse_qs
+from contextlib import contextmanager
+from uuid import uuid4
 
 URL = "https://www.justsecurity.org/wp-content/uploads/js-tracker/index.json"
 BASE = Path(__file__).resolve().parent.parent
@@ -273,10 +274,24 @@ def regression_report(old, source, rows):
         print(f"  State AG change: {name!r}: {before!r} -> {after!r}")
 
 
+@contextmanager
+def staging_directory(output):
+    """Create a unique staging directory with appropriate permissions."""
+    stage = output / f".lctaa-{uuid4().hex}"
+
+    # On Windows, inherit the parent directory's normal ACL.
+    # On other platforms, retain restrictive directory permissions.
+    mode = 0o777 if os.name == "nt" else 0o700
+    stage.mkdir(mode=mode)
+
+    try:
+        yield stage
+    finally:
+        shutil.rmtree(stage)
+
 def write_outputs(rows, output):
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".lctaa-", dir=output) as temp:
-        stage = Path(temp)
+    with staging_directory(output) as stage:
         with (stage / "cases.csv").open("w", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, fieldnames=CASES_CSV_COLS)
             writer.writeheader()

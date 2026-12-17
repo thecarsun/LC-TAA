@@ -279,4 +279,11 @@ LC-TAA transforms structured case metadata for visualization and analysis and do
 - Expanded automated unit test coverage from 14 to 21 tests.
 - Preserved existing automation interfaces and supporting data artifacts.
 
+### v8.4.1 - Windows Permission Compatibility
+
+- Introduced platform-aware staging directory creation.
+- Preserved normal Windows NTFS permission inheritance.
+- Retained atomic file replacement and rollback protection.
+- Validated file accessibility from non-elevated Windows sessions.
+
 Future schema expansions will be versioned and evaluated for downstream compatibility.

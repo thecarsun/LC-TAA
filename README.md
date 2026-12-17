@@ -1,5 +1,5 @@
 # LC-TAA (Legal Challenges against the Trump Administration Actions)
-**Current Release:** v8.4 (12.17.26)
+**Current Release:** v8.4.1 (12.17.26)
 **Release Date:** December 17, 2026
 
 **BACKGROUND/MOTIVATION**

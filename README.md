@@ -1,13 +1,13 @@
 # LC-TAA (Legal Challenges against the Trump Administration Actions)
-**Current Release:** v8.4 (12.16.26)
-**Release Date:** December 16, 2026
+**Current Release:** v8.4 (12.17.26)
+**Release Date:** December 17, 2026
 
 **BACKGROUND/MOTIVATION**
 
 It's hard to keep up with all the legal litigations and challenges against the Trump Administration's many actions.
 I've been following the tracker created by [Just Security.Org](https://www.justsecurity.org/107087/tracker-litigation-legal-challenges-trump-administration/).
 
-My motivation is to build a automated visual dashboard to help me keep track of all the cases/statuses/outcomes and to get 
+My motivation is to build a automated visual dashboard to help me keep track of all the cases/statuses/outcomes and to get
 a better understanding of the trends in the different areas over time.
 
 
@@ -40,46 +40,46 @@ a better understanding of the trends in the different areas over time.
 ### PIPELINE
 
 ```
-              +-------------+
-              | Justice Org |
-              +-------------+
-                     |
-                     v
-        +-------------------------+
-        | Python Ingestion - v8.4 |
-        +-------------------------+
-                     | 
-                     v
-       +---------------------------+
-       | Data Normalization - v8.4 |
-       +---------------------------+
-                     | 
-                     v
-       +---------------------------+
-       | Data Integrity Validation |
-       +---------------------------+
-                     |
-                     v
+               +-------------+
+               | Justice Org |
+               +-------------+
+                      |
+                      v
+        +---------------------------+
+        | Python Ingestion - v8.4.1 |
+        +---------------------------+
+                      |
+                      v
+       +-----------------------------+
+       | Data Normalization - v8.4.1 |
+       +-----------------------------+
+                      |
+                      v
+        +---------------------------+
+        | Data Integrity Validation |
+        +---------------------------+
+                      |
+                      v
 +-----------+ +-------------+ +-------------+
 | Cases.csv | | Filters.json| | Last run.txt|
 +-----------+ +-------------+ +-------------+
-                     |
-                     v
-            +----------------+
-            |     GitHub     |
-            +----------------+
-                     |
-                     v
-  +--------------------------------------+
-  | output to live dashboard (streamlit) | 
-  +--------------------------------------+
-```                                                                                   
+                      |
+                      v
+             +----------------+
+             |     GitHub     |
+             +----------------+
+                      |
+                      v
+   +--------------------------------------+
+   | output to live dashboard (streamlit) |
+   +--------------------------------------+
+```
 
 
 ### TECH
 
 **Depricated v8.4 - replaced with structured JSON ingestion**
-**Web Scraping** 
+**Web Scraping**
 
 - Playwright (headless Chromium)
 - Tried BeautifulSoup - did not obtain results desired
@@ -96,7 +96,7 @@ a better understanding of the trends in the different areas over time.
 
 **Visualization & Dashboard**
 - Streamlit.io
-- Plotly 
+- Plotly
 
 **Automation & Version Control**
 - Windows Task Scheduler
@@ -107,20 +107,20 @@ a better understanding of the trends in the different areas over time.
 
 #### Legacy Implementation (Pre-v8.4)
 
-- JustSecurity renders the table via JavaScript — requests/BeautifulSoup 
+- JustSecurity renders the table via JavaScript — requests/BeautifulSoup
   cannot see it; a headless browser (Playwright) works instead.
 - GitHub Actions cloud IPs are blocked by some sites — scraping must run locally from my computer
-  part of the automation will be scheduled to run locally. 
+  part of the automation will be scheduled to run locally.
 - Python version matters — Playwright requires 3.9-3.12; avoid 3.13/3.14 *Note to self: remember this*.
 - Playwright dependencies (playwright) must not be in requirements.txt for Streamlit Cloud.
-- Filter values (Issue, Executive Action) are not table columns — they are 
+- Filter values (Issue, Executive Action) are not table columns — they are
   stored in dropdown widgets and must be scraped separately per filter value.
 
 #### General Engineering Learnings
 
 - UTF-8 encoding must be declared explicitly (utf-8-sig) for cross-platform CSV compatibility. I had gone through many many
   painful hours troubleshooting this error and resulting in - grey hairs.
-- Automation success is not the same as pipeline success. Windows Task Scheduler may report a successful run even when a Python subprocess fails, 
+- Automation success is not the same as pipeline success. Windows Task Scheduler may report a successful run even when a Python subprocess fails,
   unless the batch script explicitly checks and propagates exit codes. Adding failure handling prevents incomplete scraping runs from being silently treated as
   successful updates.
 
@@ -135,42 +135,52 @@ a better understanding of the trends in the different areas over time.
 - Git worktrees provide isolated development and testing environments without disrupting an existing automated production pipeline.
 - Backward compatibility allows significant architectural changes to be introduced without requiring unnecessary changes to downstream applications.
 
+#### v8.4.1 - Outcome Classification and End-to-End Data Integrity
+
+- Successful ingestion and accurate record counts do not necessarily guarantee accurate downstream analytics.
+- Schema compatibility and semantic compatibility are different. A downstream application may continue to function while producing incorrect analytical results.
+- Hardcoded classifications introduce unnecessary dependencies on upstream terminology and classification methodologies.
+- Preserve source-defined classifications whenever available rather than independently interpreting source status descriptions.
+- Source-to-CSV and CSV-to-dashboard numerical reconciliation should be mandatory acceptance criteria for data pipeline migrations.
+- Dashboard validation should include both filtered and unfiltered metric calculations.
+- New schema fields should be introduced with explicit migration handling and regression testing.
+- Failed data reconciliation should prevent publication rather than silently produce inaccurate results.
 
 ### STATUS
 
-Dashboard: Live at [LC-TAA](https://lc-taa.streamlit.app/) 
+Dashboard: Live at [LC-TAA](https://lc-taa.streamlit.app/)
 
 Note: the dashboard is updated automatically at 8 AM Pacific Time
 
 **Updates**
 
-`2.28.26`: 
+`2.28.26`:
 - Updated the scorecards to respond to filters and adjusted some charts and some of the very tiny default font sizes
 
-`3.04.26`: 
-- Streamlit Cache behavior fix. `@st.cache_data` caches the CSV in memory so it doesn't re-read it on every interaction. 
+`3.04.26`:
+- Streamlit Cache behavior fix. `@st.cache_data` caches the CSV in memory so it doesn't re-read it on every interaction.
   But when new data gets pushed to GitHub and Streamlit redeploys, the cache needs to be cleared to pick up the fresh CSV.
-  Fix: add `ttl`(time to live) to `@st.cache_data`to automatically expire and reread the CSV after a set time. 
+  Fix: add `ttl`(time to live) to `@st.cache_data`to automatically expire and reread the CSV after a set time.
 
 `10.28.26`:
 
 **v8.1 - Scraper Reliability & Automation Error Handling:**
   - Improved Playwright page loading by replacing *networkidle* with *domcontentloaded* to reduce unnecessary navigation timeouts.
-  - Enhanced existing rety logic with better error reporting and browser page cleanup after failed attempts. 
+  - Enhanced existing rety logic with better error reporting and browser page cleanup after failed attempts.
   - Improved resilience against intermittent website latency while preserving the existing scraping workflow and data structure.
   - Updated update.bat to validate scraper execution and Git command exit codes, preventing failed scraping runs from proceeding to GitHub synchronization.
   - Added Git change detection to skip unnecessary commits when no dataset changes are found.
-  - Improved automatoon logging and failture reporting so Windows Task Scheduler can accurately distinguish successful runs from failed executions. 
+  - Improved automatoon logging and failture reporting so Windows Task Scheduler can accurately distinguish successful runs from failed executions.
 
 `12.16.26`:
 
 #### **v8.4 - Structured Data Ingestion Migration:**
 
 ##### **Background:**
-Just Security migrated its litigation tracker (around 12.09.26) to a new website architecture, rendering the existing TablePress-based scraping implementation incompatible 
+Just Security migrated its litigation tracker (around 12.09.26) to a new website architecture, rendering the existing TablePress-based scraping implementation incompatible
 with the upstream data source.
 
-v8.4 addresses this change by replacing browser-based scraping with direct structured JSON ingestion, reducing architectural complexity and improving pipeline 
+v8.4 addresses this change by replacing browser-based scraping with direct structured JSON ingestion, reducing architectural complexity and improving pipeline
 reliability while maintaining backward compatibility with the existing Streamlit dashboard.
 
 ##### **Key Improvements:**
@@ -186,15 +196,59 @@ reliability while maintaining backward compatibility with the existing Streamlit
 - Preserved the existing nine column CSV schema and downstream dashboard compatibility
 
 ##### **Background Compatibility:**
-- The exisitng CSV schema, filter JSON strucutre, last run timestamp format, and Stremlit v8.3 dashboard remains. 
+- The exisitng CSV schema, filter JSON strucutre, last run timestamp format, and Stremlit v8.3 dashboard remains.
 - Existing Windows Task Scheduler and batch automation interfaces are unchanged.
 
+**Post-release finding:**
+
+Although v8.4 preserved the existing CSV schema and dashboard rendering compatibility, subsequent numerical reconciliation revealed that the legacy dashboard outcome mappings were no longer aligned with the upstream classification methodology.
+
+This issue was addressed in v8.4.1.
+
+`12.17.26`:
+
+#### **v8.4.1 - Outcome Classification Alignment**
+
+##### **Background:**
+
+Following the v8.4 structured JSON ingestion migration, the total case count reconciled successfully with Just Security. However, the dashboard's plaintiff and government win metrics did not reconcile with the source.
+
+Root cause analysis identified legacy hardcoded case status mappings in the Streamlit application that were incompatible with the upstream outcome classification methodology.
+
+##### **Key Improvements:**
+
+- Added the source-defined outcome_group field to the canonical dataset.
+- Extended the CSV schema from nine to ten columns.
+- Removed hardcoded outcome status mappings from the Streamlit application.
+- Aligned dashboard scorecards with Just Security's native outcome classifications.
+- Renamed Awaiting Ruling to Pending & Other to accurately represent neutral outcomes.
+- Added dynamic reconciliation against source-reported outcome totals.
+- Added safeguards against publishing inconsistent outcome data.
+- Preserved backward compatibility with legacy datasets for historical regression comparison.
+- Expanded automated unit test coverage from 14 to 21 tests.
+
+##### **Validation Results:**
+
+- 21/21 automated unit tests passed.
+- 1,015 source records retrieved and validated.
+- 100% outcome classification coverage.
+- Source-to-CSV outcome reconciliation passed.
+- Local Streamlit scorecard reconciliation passed.
+- Filtered dashboard validation passed.
+
+##### **Backward Compatibility:**
+
+- The original nine CSV columns retain their existing names and order.
+- The new outcome_group field is appended as the tenth column.
+- Existing filters.json and last_run.txt formats remain unchanged.
+- Windows Task Scheduler and batch automation interfaces remain unchanged.
+- The v8.4.1 dashboard requires a dataset containing the new outcome_group column.
 
 **Future**
 - More to come
 
 ### MOOD
 
-Happy :) 
+Happy :)
 
 *If you like this project and want to see more, please let me know! Feel free to reach out with any feedback/questions/suggestions. Thank you*

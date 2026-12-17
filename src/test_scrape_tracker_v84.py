@@ -19,6 +19,7 @@ def sample():
         'filings': [{'label': 'Complaint', 'date': ''}, {'label': 'Amended Complaint', 'date': '2026-03-16'}],
         'filed': '2026-02-27', 'state_ag': ['State Amicus Brief for Defendants', 'State Amicus Brief for Plaintiffs'],
         'status': 'Decision Pending', 'issue': 'Immigration and Citizenship',
+        'group': 'neutral',
         'topic': 'Immigration Detention Policy', 'last': '2026-03-16',
     }
 
@@ -31,6 +32,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(row['case_url'], 'https://example.test/docket/1/')
         self.assertEqual(row['filings'], 'Complaint\n\nAmended Complaint\n\n2026-03-16')
         self.assertEqual(row['state_ags'], 'Plaintiff-side\u00a0State\u00a0Amicus, Defendant-side\u00a0State\u00a0Amicus')
+        self.assertEqual(row['outcome_group'],'neutral')
 
     def test_clean_courtlistener_urls(self):
         expected = 'https://www.courtlistener.com/docket/73562893/brennan-v-blanche/'
@@ -155,6 +157,180 @@ class MigrationTests(unittest.TestCase):
                     s.main()
             self.assertEqual(before, {n: (out/n).read_bytes() for n in s.FILES})
 
+    def test_outcome_group_preserved(self):
+        for group in s.OUTCOME_GROUPS:
+            with self.subTest(group=group):
+                case = sample()
+                case['group'] = group
+                row = s.transform_case(case)
+                self.assertEqual(row['outcome_group'], group)
+
+    def test_missing_or_invalid_outcome_group(self):
+        case = sample()
+        del case['group']
+
+        with self.assertRaises(KeyError):
+            s.transform_case(case)
+
+        for value in ('unknown', '', None):
+            with self.subTest(value=value):
+                case = sample()
+                case['group'] = value
+
+                with self.assertRaises(ValueError):
+                    s.transform_case(case)
+
+    def test_outcome_reconciliation(self):
+        rows = [
+            dict(s.transform_case(sample()), outcome_group='plaintiff'),
+            dict(s.transform_case(sample()), outcome_group='government'),
+            dict(s.transform_case(sample()), outcome_group='neutral'),
+        ]
+
+        totals = {
+            'groups': {
+                'plaintiff': 1,
+                'government': 1,
+                'neutral': 1,
+            }
+        }
+
+        self.assertEqual(
+            s.validate_outcome_groups(rows, totals),
+            totals['groups']
+        )
+
+        # Zero-count groups must also reconcile.
+        totals = {
+            'groups': {
+                'plaintiff': 0,
+                'government': 0,
+                'neutral': 1,
+            }
+        }
+
+        self.assertEqual(
+            s.validate_outcome_groups([rows[2]], totals),
+            totals['groups']
+        )
+
+    def test_invalid_outcome_totals(self):
+        rows = [s.transform_case(sample())]
+
+        invalid_totals = [
+            {'plaintiff': 1, 'government': 0, 'neutral': 0},
+            {'plaintiff': 0, 'government': 0, 'neutral': 2},
+            {'plaintiff': 0, 'government': 0},
+            {'plaintiff': -1, 'government': 0, 'neutral': 2},
+            {'plaintiff': 0, 'government': 0, 'neutral': '1'},
+            {'plaintiff': 0, 'government': 0, 'neutral': True},
+            {'plaintiff': 0, 'government': 0, 'neutral': 1,
+             'unknown': 0},
+        ]
+
+        for groups in invalid_totals:
+            with self.subTest(groups=groups):
+                with self.assertRaises(ValueError):
+                    s.validate_outcome_groups(
+                        rows, {'groups': groups}
+                    )
+
+    def test_legacy_baseline_compatibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cases.csv'
+            case = sample()
+            row = s.transform_case(case)
+
+            legacy = {
+                col: row[col]
+                for col in s.LEGACY_CSV_COLS
+            }
+
+            with path.open(
+                'w', encoding='utf-8-sig', newline=''
+            ) as f:
+                writer = csv.DictWriter(
+                    f, fieldnames=s.LEGACY_CSV_COLS
+                )
+                writer.writeheader()
+                writer.writerow(legacy)
+
+            self.assertEqual(
+                s.read_baseline(path, allow_legacy=True),
+                [legacy]
+            )
+
+            # New output validation must remain strict.
+            with self.assertRaises(ValueError):
+                s.read_baseline(path)
+
+            # Regression must support a nine-column baseline.
+            out = io.StringIO()
+
+            with redirect_stdout(out):
+                s.regression_report([legacy], [case], [row])
+
+            self.assertIn(
+                'matched=1; unmatched=0',
+                out.getvalue()
+            )
+
+    def test_regression_reports_outcome_change(self):
+        case = sample()
+        row = s.transform_case(case)
+        old = dict(row, outcome_group='plaintiff')
+
+        out = io.StringIO()
+
+        with redirect_stdout(out):
+            s.regression_report([old], [case], [row])
+
+        self.assertIn(
+            "'outcome_group': 1",
+            out.getvalue()
+        )
+
+    def test_outcome_mismatch_blocks_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            row = s.transform_case(sample())
+
+            s.write_outputs([row], out)
+
+            before = {
+                n: (out / n).read_bytes()
+                for n in s.FILES
+            }
+
+            source = {
+                'cases': [sample()],
+                'totals': {
+                    'total': 1,
+                    'groups': {
+                        'plaintiff': 1,
+                        'government': 0,
+                        'neutral': 0,
+                    }
+                }
+            }
+
+            with patch.object(s, 'fetch_source', return_value=source), \
+                 patch('sys.argv', [
+                     'scrape_tracker.py',
+                     '--output-dir', str(out)
+                 ]):
+                with self.assertRaisesRegex(
+                    ValueError, 'Outcome reconciliation failed'
+                ):
+                    s.main()
+
+            self.assertEqual(
+                before,
+                {
+                    n: (out / n).read_bytes()
+                    for n in s.FILES
+                }
+            )
 
 if __name__ == '__main__':
     unittest.main()

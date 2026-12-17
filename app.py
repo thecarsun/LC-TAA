@@ -1,4 +1,4 @@
-# v8.3
+# v8.4.1 - source outcome classification alignment
 from pathlib import Path
 import pandas as pd
 import plotly.express as px
@@ -32,19 +32,18 @@ if last_run_path.exists():
 else:
     st.caption(f"Data last updated: {latest_update.strftime('%B %d, %Y')}")
 
-# ---- Status groups ----
-plaintiff_win_statuses = [
-    "Government Action Blocked",
-    "Government Action Temporarily Blocked",
-    "Government Action Blocked Pending Appeal",
-    "Case Closed in Favor of Plaintiff",
-    "Government Action Temporarily Blocked in Part; Temporary Block Denied in Part",
-]
-govt_win_statuses = [
-    "Temporary Block of Government Action Denied",
-    "Government Action Not Blocked Pending Appeal",
-    "Case Closed/Dismissed in Favor of Government",
-]
+# ---- Outcome group validation ----
+OUTCOME_GROUPS = {"plaintiff", "government", "neutral"}
+
+if "outcome_group" not in df.columns:
+    st.error("Missing outcome_group column. Run the v8.4.1 scraper.")
+    st.stop()
+
+invalid_groups = set(df["outcome_group"].unique()) - OUTCOME_GROUPS
+
+if invalid_groups:
+    st.error(f"Invalid outcome classifications: {invalid_groups}")
+    st.stop()
 
 
 # ---- Sidebar filters ----
@@ -82,21 +81,28 @@ st.caption(f"Showing {len(filtered)} of {len(df)} cases")
 st.divider()
 
 # ---- Scorecard metrics (Responds to filters) ----
-total   = len(filtered)
-p_wins  = len(filtered[filtered["case_status"].isin(plaintiff_win_statuses)])
-g_wins  = len(filtered[filtered["case_status"].isin(govt_win_statuses)])
-pending = len(filtered[filtered["case_status"] == "Awaiting Court Ruling"])
-decided = p_wins + g_wins
-p_rate  = round((p_wins / decided) * 100) if decided > 0 else 0
-g_rate  = round((g_wins / decided) * 100) if decided > 0 else 0
+total = len(filtered)
 
+p_wins = int((filtered["outcome_group"] == "plaintiff").sum())
+g_wins = int((filtered["outcome_group"] == "government").sum())
+pending_other = int((filtered["outcome_group"] == "neutral").sum())
+
+decided = p_wins + g_wins
+
+p_rate = round((p_wins / decided) * 100) if decided > 0 else 0
+g_rate = round((g_wins / decided) * 100) if decided > 0 else 0
 col1, col2, col3, col4, col5, col6 = st.columns(6)
-col1.metric("Total Cases",        total)
-col2.metric("Plaintiff Wins",     p_wins)
-col3.metric("Government Wins",    g_wins)
-col4.metric("Awaiting Ruling",    pending)
+col1.metric("Total Cases", total)
+col2.metric("Plaintiff Wins", p_wins)
+col3.metric("Government Wins", g_wins)
+col4.metric("Pending & Other", pending_other)
 col5.metric("Plaintiff Win Rate", f"{p_rate}%")
-col6.metric("Govt Win Rate",      f"{g_rate}%")
+col6.metric("Govt Win Rate", f"{g_rate}%")
+
+st.caption(
+    "Outcome classifications are sourced directly from Just Security. "
+    "Win rates exclude pending, split-outcome, and other neutral cases."
+)
 
 st.divider()
 

@@ -1,4 +1,4 @@
-# LC-TAA v8.4 - structured JSON ingestion migration (2026-12-15)
+# LC-TAA v8.4.1 - source outcome classification alignment (2026-12-16)
 from __future__ import annotations
 
 import argparse
@@ -19,10 +19,15 @@ from urllib.parse import urlsplit, parse_qs
 URL = "https://www.justsecurity.org/wp-content/uploads/js-tracker/index.json"
 BASE = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = BASE / "data" / "processed"
-CASES_CSV_COLS = [
+LEGACY_CSV_COLS = [
     "case_name", "case_url", "filings", "filed_date", "state_ags",
     "case_status", "issue_area", "executive_action", "last_case_update",
 ]
+
+CASES_CSV_COLS = LEGACY_CSV_COLS + ["outcome_group"]
+
+OUTCOME_GROUPS = ("plaintiff", "government", "neutral")
+
 FILES = ("cases.csv", "filters.json", "last_run.txt")
 TOPIC_ALIASES = {
     "Governance and Defunding Global Media and Global Internet Freedom (Executive Order 14217 - Commencing the Reduction of the Federal Bureaucracy) (Executive Order 14238 - Continuing the Reduction of…":
@@ -45,7 +50,7 @@ STATE_AG_LABELS = {
 def fetch_source():
     for attempt in range(1, 4):
         try:
-            request = Request(URL, headers={"User-Agent": "LC-TAA/8.4", "Accept": "application/json"})
+            request = Request(URL, headers={"User-Agent": "LC-TAA/8.4.1", "Accept": "application/json"})
             with urlopen(request, timeout=60) as response:
                 if response.status != 200:
                     raise RuntimeError(f"HTTP {response.status}")
@@ -89,6 +94,40 @@ def validate_source(data):
         raise ValueError("Invalid or duplicate source case IDs")
     return cases
 
+def validate_outcome_groups(rows, totals):
+    expected = totals["groups"]
+
+    if not isinstance(expected, dict):
+        raise ValueError("Invalid source outcome totals")
+
+    if set(expected) != set(OUTCOME_GROUPS):
+        raise ValueError("Unexpected source outcome classifications")
+
+    if any(type(n) is not int or n < 0 for n in expected.values()):
+        raise ValueError("Invalid source outcome counts")
+
+    counts = Counter(row["outcome_group"] for row in rows)
+
+    if set(counts) - set(OUTCOME_GROUPS):
+        raise ValueError("Unknown outcome classifications in output")
+
+    actual = {
+        group: counts[group]
+        for group in OUTCOME_GROUPS
+    }
+
+    if sum(expected.values()) != len(rows) or actual != expected:
+        raise ValueError(
+            f"Outcome reconciliation failed: "
+            f"expected={expected}, actual={actual}"
+        )
+
+    print("Outcome group reconciliation: PASS")
+
+    for group, count in actual.items():
+        print(f"  {group}: {count}")
+
+    return actual
 
 def clean_case_url(value):
     """Canonicalize recognized CourtListener docket URLs, not arbitrary links."""
@@ -143,6 +182,9 @@ def transform_case(case):
     unknown = set(ag) - STATE_AG_LABELS.keys()
     if unknown:
         raise ValueError(f"Unknown State AG classifications: {unknown}")
+    outcome_group = require_text( case, "group")
+    if outcome_group not in OUTCOME_GROUPS:
+        raise ValueError(f"Unknown outcome group: {outcome_group!r}")
     topic = require_text(case, "topic")
     if topic.endswith(("…", "...")) and topic not in TOPIC_ALIASES:
         print(f"WARNING: unmapped truncated topic: {topic}")
@@ -156,13 +198,20 @@ def transform_case(case):
         "issue_area": require_text(case, "issue"),
         "executive_action": TOPIC_ALIASES.get(topic, topic),
         "last_case_update": iso_date(require_text(case, "last")),
+        "outcome_group": outcome_group,
     }
 
 
-def read_baseline(path):
+def read_baseline(path, *, allow_legacy=False):
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
-        if reader.fieldnames != CASES_CSV_COLS:
+
+        valid_schemas = [CASES_CSV_COLS]
+
+        if allow_legacy:
+            valid_schemas.append(LEGACY_CSV_COLS)
+
+        if reader.fieldnames not in valid_schemas:
             raise ValueError(f"Unexpected baseline schema: {path}")
         return list(reader)
 
@@ -205,7 +254,7 @@ def regression_report(old, source, rows):
         matched += 1
         current = candidates[0]
         for col in CASES_CSV_COLS:
-            if prev[col] != current[col]:
+            if col in prev and prev[col] != current[col]:
                 changes[col] += 1
         if prev["executive_action"] != current["executive_action"]:
             topic_changes.append((prev["case_name"], prev["executive_action"], current["executive_action"]))
@@ -265,13 +314,17 @@ def write_outputs(rows, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LC-TAA v8.4 JSON ingestion")
+    parser = argparse.ArgumentParser(description="LC-TAA v8.4.1 JSON ingestion")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--baseline", type=Path, help="Existing cases.csv for regression checks")
     parser.add_argument("--allow-count-decrease", action="store_true", help="Allow a reviewed source count decrease")
     args = parser.parse_args()
     baseline = args.baseline or (args.output_dir / "cases.csv")
-    old = read_baseline(baseline) if baseline.exists() or args.baseline else []
+    old = (
+        read_baseline(baseline, allow_legacy = True)
+        if baseline.exists() or args.baseline
+        else []
+    )
     data = fetch_source()
     source = validate_source(data)
     if len(source) < len(old) and not args.allow_count_decrease:
@@ -283,6 +336,7 @@ def main():
             rows.append(transform_case(case))
         except Exception as exc:
             raise ValueError(f"Case ID {case['id']}: {exc}") from exc
+    validate_outcome_groups(rows, data["totals"])
     print(f"Validated cases: {len(rows)}; unique IDs: {len(source)}")
     for col in CASES_CSV_COLS:
         print(f"  {col}: {sum(bool(r[col]) for r in rows)}/{len(rows)} populated")

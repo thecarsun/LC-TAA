@@ -1,6 +1,6 @@
-# Schema Documentation (v8.4)
+# Schema Documentation (v8.4.1)
 
-**Last Updated:** December 16, 2026
+**Last Updated:** December 17, 2026
 
 ## Purpose
 
@@ -12,7 +12,7 @@ As of v8.4, data is collected through structured JSON ingestion rather than brow
 
 **[Just Security Litigation Tracker](https://www.justsecurity.org/107087/tracker-litigation-legal-challenges-trump-administration/)**
 
-**[Structured JSON Endpoint](https://www.justsecurity.org/wp-content/uploads/js-tracker/index.json)**   
+**[Structured JSON Endpoint](https://www.justsecurity.org/wp-content/uploads/js-tracker/index.json)**
 
 The JSON endpoint is publicly accessible but is not a guaranteed public API.
 
@@ -23,10 +23,13 @@ The JSON endpoint is publicly accessible but is not a guaranteed public API.
 ### data/processed/cases.csv
 
 - One row per source case record.
-- Nine canonical columns.
+- Ten canonical columns.
 - Encoding: UTF-8 with BOM (`utf-8-sig`).
 - Consumed by the Streamlit dashboard.
-- Existing column names and column order are preserved for backward compatibility.
+- The original nine colun names and order are preserved.
+- The 'outcome_group' column is appended a the tenth column.
+- Legacy nine-column datasets are accepted for historical baseline comparison.
+- Newly generated datasets must conform to the ten-column schema.
 
 | Column | Type | JSON Source | Description |
 |---|---|---|---|
@@ -39,6 +42,7 @@ The JSON endpoint is publicly accessible but is not a guaranteed public API.
 | `issue_area` | string | `issue` | Top-level issue classification |
 | `executive_action` | string | `topic` | Classification of the challenged government action |
 | `last_case_update` | date (YYYY-MM-DD) | `last` | Most recent case update date reported by the source |
+| `outcome_group` | string (enum) | 'group' | Source-defined case outcome classification: plaintiff, government, or neutral |
 
 ---
 
@@ -98,6 +102,32 @@ Case status values are retained from the upstream data source.
 
 Status classifications are not independently interpreted or assigned by LC-TAA. Available status values may evolve as Just Security updates its tracker.
 
+### Outcome Classification
+
+Introduced in v8.4.1, `outcome_group` preserves Just Security's native outcome classification without independent interpretation by LC-TAA.
+
+| Source Value | Dashboard Classification |
+|---|---|
+| `plaintiff` | Plaintiff Wins |
+| `government` | Government Wins |
+| `neutral` | Pending & Other |
+
+The neutral classification includes pending decisions, mixed rulings, split outcomes, and closed cases without a clear winner.
+
+Outcome classifications reflect the current reported status of each case and do not necessarily represent final legal judgments.
+
+#### Dashboard Metric Definitions
+
+- Total Cases = Plaintiff Wins + Government Wins + Pending & Other
+- Plaintiff Win Rate = Plaintiff Wins / (Plaintiff Wins + Government Wins)
+- Government Win Rate = Government Wins / (Plaintiff Wins + Government Wins)
+
+Win rates exclude neutral classifications and are displayed as rounded percentages.
+
+When no plaintiff or government wins exist within the selected dataset, both win rates are displayed as 0%.
+
+All scorecard calculations respond dynamically to dashboard filters and keyword searches.
+
 ### Missing Values
 
 Missing optional information is represented by an empty string.
@@ -137,7 +167,7 @@ The timestamp represents pipeline execution time, not the upstream source public
 
 ## Data Integrity and Validation
 
-The v8.4 ingestion pipeline includes:
+The v8.4.1 ingestion pipeline includes:
 
 - Source schema validation.
 - Source-reported record count validation.
@@ -176,6 +206,36 @@ Validation results based on the December 15, 2026 source snapshot.
 | Automated unit tests | 14/14 passed |
 | Streamlit dashboard compatibility | Passed |
 
+### v8.4.1 - Outcome Classification Validation
+
+Validation results based on the December 17, 2026 source snapshot.
+
+**Source version:** `228e7d266ac8`
+
+**Source updated:** `2026-12-17T17:20:38+00:00`
+
+| Metric | Result |
+|---|---|
+| Source records retrieved | 1,015 |
+| Unique source IDs | 1,015 |
+| Outcome group coverage | 100% |
+| Plaintiff classifications | 332 |
+| Government classifications | 169 |
+| Neutral classifications | 514 |
+| Total outcome classifications | 1,015 |
+| Plaintiff win rate | 66% |
+| Government win rate | 34% |
+| Historical records matched | 1,011 |
+| Historical matching rate | 99.61% |
+| Unmatched historical records | 4 |
+| Automated unit tests | 21/21 passed |
+| Source-to-CSV outcome reconciliation | Passed |
+| Local dashboard numerical reconciliation | Passed |
+| Filtered scorecard validation | Passed |
+| Legacy schema compatibility | Passed |
+
+Outcome totals are validated dynamically against the retrieved source snapshot rather than hardcoded historical counts.
+
 ## Known Data Limitations
 
 - Twenty-two previously populated filing entries are absent from the new upstream JSON.
@@ -207,5 +267,16 @@ LC-TAA transforms structured case metadata for visualization and analysis and do
 - Introduced stronger normalization and data integrity validation.
 - Preserved the existing nine-column canonical CSV schema.
 - Retained compatibility with the Streamlit v8.3 dashboard.
+
+### v8.4.1 - Outcome Classification Alignment
+
+- Extended the canonical CSV schema from nine to ten columns.
+- Added the source-defined `outcome_group` field.
+- Replaced hardcoded dashboard outcome mappings with native source classifications.
+- Introduced source-to-output outcome reconciliation.
+- Renamed the Awaiting Ruling scorecard to Pending & Other.
+- Preserved backward compatibility for historical baseline comparisons.
+- Expanded automated unit test coverage from 14 to 21 tests.
+- Preserved existing automation interfaces and supporting data artifacts.
 
 Future schema expansions will be versioned and evaluated for downstream compatibility.
